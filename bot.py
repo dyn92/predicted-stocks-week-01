@@ -52,6 +52,31 @@ def log(*args):
 
 
 def http_json(url, payload=None, headers=None, timeout=25):
+    # requests/urllib3 survives this machine's proxy on large responses
+    # where urllib truncates them (IncompleteRead); fall back to urllib.
+    try:
+        import requests
+    except ImportError:
+        requests = None
+    if requests is not None:
+        last_exc = None
+        for attempt in range(4):
+            try:
+                resp = requests.request(
+                    "POST" if payload is not None else "GET", url, json=payload,
+                    headers={"Accept": "application/json",
+                             "User-Agent": "Mozilla/5.0 northstar-bot/1.0",
+                             **(headers or {})}, timeout=timeout)
+                if resp.status_code >= 400:
+                    raise urllib.error.HTTPError(
+                        url, resp.status_code, resp.text[:300], None, None)
+                return resp.json()
+            except urllib.error.HTTPError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                time.sleep(2 * (attempt + 1))
+        raise last_exc
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
         url, data=data, method="POST" if payload is not None else "GET",
