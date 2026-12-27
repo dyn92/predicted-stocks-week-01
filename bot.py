@@ -59,8 +59,17 @@ def http_json(url, payload=None, headers=None, timeout=25):
                  **(headers or {})})
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode())
+    last_exc = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode())
+        except urllib.error.HTTPError:
+            raise
+        except Exception as exc:  # predicted.gg sometimes drops a connection
+            last_exc = exc
+            time.sleep(2 * (attempt + 1))
+    raise last_exc
 
 
 def api(method_path, payload=None):
@@ -122,6 +131,14 @@ class Bot:
         return resp
 
     def cycle(self):
+        # NYSE regular session 09:30-16:00 New York = 14:30-21:00 UTC in
+        # winter. Outside it predicted.gg refuses stock orders with
+        # session_closed, so idle instead of burning order ids.
+        now = datetime.now(timezone.utc)
+        minutes = now.hour * 60 + now.minute
+        if now.weekday() >= 5 or not (14 * 60 + 30 <= minutes < 21 * 60):
+            log("market closed, idling")
+            return
         account = api("/v1/account")
         equity = float(account.get("equity") or 0.0)
         if equity <= 0:
